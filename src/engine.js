@@ -13,6 +13,19 @@ const ITEM = {
   STEELCAPS: '3047', MERCS: '3111', SORCS: '3020', BERSERKERS: '3006', IONIAN: '3158',
 };
 
+// Items built for allies (shields, heals, auras). Only suggested to players in the support role.
+const SUPPORT_ITEMS = {
+  SHURELYAS: '2065', BANDLEPIPES: '2524', ZEKES: '3050', REDEMPTION: '3107', KNIGHTS_VOW: '3109',
+  LOCKET: '3190', MIKAELS: '3222', ARDENT_CENSER: '3504', IMPERIAL_MANDATE: '4005',
+  FLOWING_WATER: '6616', MOONSTONE: '6617', ECHOES_OF_HELIA: '6620', DAWNCORE: '6621',
+};
+const SUPPORT_ITEM_IDS = new Set(Object.values(SUPPORT_ITEMS));
+
+// Defensive tags; for non-tank archetypes their total weight is capped,
+// so items stacking every defensive stat don't beat items with damage.
+const DEFENSIVE_TAGS = new Set(['Health', 'Armor', 'SpellBlock', 'HealthRegen']);
+const DEFENSE_CAP = 3;
+
 const HEALERS = new Set([
   'Aatrox', 'Vladimir', 'Soraka', 'Sylas', 'DrMundo', 'Warwick', 'Yuumi', 'Fiddlesticks', 'Swain', 'Briar',
   'Olaf', 'Nami', 'Sona', 'Seraphine', 'Illaoi', 'Fiora', 'Samira', 'Senna', 'Kayn', 'Renekton', 'Volibear',
@@ -41,7 +54,7 @@ const REQUIRED_TAGS = {
   enchanter: ['ManaRegen', 'SpellDamage', 'Aura', 'Health'],
   marksman: ['CriticalStrike', 'AttackSpeed', 'Damage'],
   assassin: ['Damage'],
-  fighter: ['Damage', 'Health'],
+  fighter: ['Damage'], // bruiser items always carry damage; pure defense comes in only as a counter
   tank: ['Health', 'Armor', 'SpellBlock'],
 };
 
@@ -215,7 +228,7 @@ function analyzeEnemies(enemies, data) {
 }
 
 // Data Dragon renamed some tags over time; map them to the names the weights use.
-const TAG_ALIASES = { AbilityHaste: 'CooldownReduction' };
+const TAG_ALIASES = { AbilityHaste: 'CooldownReduction', MagicResist: 'SpellBlock' };
 
 function normalizeTags(tags = []) {
   return [...new Set(tags.map((t) => TAG_ALIASES[t] || t))];
@@ -296,20 +309,29 @@ function orderShare(bucket, slot, id) {
   return total ? (slotStats[id]?.[0] || 0) / total : 0;
 }
 
+const META_BOOTS_STRONG = 0.5; // above this pick rate, damage dealers keep their meta boots
+
 function chooseBoots(archetype, threats, items, bucket, mapNumber) {
   const { flags } = threats;
-  const options = [];
-  if (flags.cc || flags.heavyAP) options.push([ITEM.MERCS, { key: flags.cc ? 'reason.bootsCC' : 'reason.counter.heavyAP' }]);
-  if (flags.heavyAD || flags.crit) options.push([ITEM.STEELCAPS, { key: 'reason.counter.heavyAD' }]);
+  const counters = [];
+  if (flags.cc || flags.heavyAP) counters.push([ITEM.MERCS, { key: flags.cc ? 'reason.bootsCC' : 'reason.counter.heavyAP' }]);
+  if (flags.heavyAD || flags.crit) counters.push([ITEM.STEELCAPS, { key: 'reason.counter.heavyAD' }]);
 
   // Most picked boots in the meta beat the archetype default.
+  let metaBoots = null;
   if (bucket) {
     const best = Object.keys(bucket.items)
       .filter((id) => items[id] && isBoots(items[id]) && isCandidate(id, items[id], mapNumber))
       .map((id) => [id, metaStat(bucket, id)])
       .sort((a, b) => b[1].pick - a[1].pick)[0];
-    if (best && best[1].pick >= 0.1) options.push([best[0], metaReason(best[1])]);
+    if (best && best[1].pick >= 0.1) metaBoots = [best[0], metaReason(best[1])];
   }
+
+  // Frontliners adapt boots to the threat; damage dealers keep clearly dominant meta boots
+  // (e.g. attack speed boots on marksmen), unless crowd control is heavy.
+  const frontline = archetype === 'tank' || archetype === 'fighter';
+  const keepMeta = metaBoots && !frontline && !flags.cc && metaStat(bucket, metaBoots[0]).pick >= META_BOOTS_STRONG;
+  const options = keepMeta ? [metaBoots, ...counters] : [...counters, ...(metaBoots ? [metaBoots] : [])];
 
   const defaults = {
     mage: ITEM.SORCS, marksman: ITEM.BERSERKERS, assassin: ITEM.IONIAN,
@@ -348,9 +370,15 @@ function recommend(game, data, { count = 3, meta = null } = {}) {
   // Defensive stats scale with enemy damage profile for frontline archetypes.
   const weights = { ...TAG_WEIGHTS[archetype] };
   if (archetype === 'tank' || archetype === 'fighter') {
-    weights.Armor = (weights.Armor || 0) + threats.adShare * 2;
-    weights.SpellBlock = (weights.SpellBlock || 0) + threats.apShare * 2;
+    const scale = archetype === 'tank' ? 2 : 1;
+    weights.Armor = (weights.Armor || 0) + threats.adShare * scale;
+    weights.SpellBlock = (weights.SpellBlock || 0) + threats.apShare * scale;
   }
+  const capDefense = archetype !== 'tank';
+
+  // Support items only for the support role (position, or primary tag when position is unknown).
+  const myChamp = data.champions[myChampId];
+  const isSupport = me.position ? me.position === 'UTILITY' : myChamp?.tags?.[0] === 'Support';
 
   // My keystone nudges stats it scales with (only tags the archetype already values).
   const keystone = keystoneOf(me);
@@ -359,6 +387,7 @@ function recommend(game, data, { count = 3, meta = null } = {}) {
   const scored = [];
   for (const [id, item] of Object.entries(data.items)) {
     if (ownedIds.has(id) || isBoots(item) || !isCandidate(id, item, mapNumber)) continue;
+    if (SUPPORT_ITEM_IDS.has(id) && !isSupport) continue;
 
     const tags = normalizeTags(item.tags);
     const counters = counterReasons(id, archetype, threats.flags);
@@ -368,7 +397,14 @@ function recommend(game, data, { count = 3, meta = null } = {}) {
     if (!fits && !counters.length && stat.pick < META_FIT_PICK) continue;
 
     // With meta available, generic tag fit matters less than what players actually build.
-    let score = tags.reduce((s, t) => s + (weights[t] || 0), 0) * (bucket ? 0.5 : 1);
+    let defense = 0;
+    let offense = 0;
+    for (const t of tags) {
+      if (DEFENSIVE_TAGS.has(t)) defense += weights[t] || 0;
+      else offense += weights[t] || 0;
+    }
+    if (capDefense) defense = Math.min(defense, DEFENSE_CAP);
+    let score = (offense + defense) * (bucket ? 0.5 : 1);
     const keystoneBonus = fits ? tags.reduce((s, t) => s + (keystoneWeights[t] || 0), 0) : 0;
     score += keystoneBonus;
     score += counters.length * COUNTER_BONUS;
@@ -430,7 +466,7 @@ function recommend(game, data, { count = 3, meta = null } = {}) {
  * @returns {{items: string[], runes: string[], champions: string[], count: number}}
  */
 function validateRules(data, mapNumber = 11) {
-  const items = Object.entries(ITEM)
+  const items = Object.entries({ ...ITEM, ...SUPPORT_ITEMS })
     .filter(([, id]) => !data.items?.[id] || !isCandidate(id, data.items[id], mapNumber))
     .map(([name]) => name);
   // Rune data is optional (older caches); without it, runes can't be checked.
@@ -441,4 +477,4 @@ function validateRules(data, mapNumber = 11) {
   return { items, runes, champions, count: items.length + runes.length + champions.length };
 }
 
-module.exports = { recommend, analyzeEnemies, getArchetype, championIdFromPlayer, isCandidate, isCoreItem, validateRules, ITEM, RUNE };
+module.exports = { recommend, analyzeEnemies, getArchetype, championIdFromPlayer, isCandidate, isCoreItem, validateRules, ITEM, SUPPORT_ITEMS, RUNE };

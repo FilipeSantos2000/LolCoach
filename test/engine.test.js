@@ -117,13 +117,13 @@ test('my keystone boosts matching stats and explains it', () => {
   assert.ok(voidStaff.reasons.some((x) => x.key === 'reason.keystone' && x.params.rune === 'Electrocute'));
 });
 
-const { validateRules, ITEM } = require('../src/engine');
+const { validateRules, ITEM, SUPPORT_ITEMS } = require('../src/engine');
 const { flattenRunes } = require('../src/ddragon');
 
 test('validateRules reports rules pointing to missing or unbuyable things', () => {
   // A patch where every rule target exists...
   const items = {};
-  for (const id of Object.values(ITEM)) items[id] = item(`Item ${id}`, 3000, ['Damage']);
+  for (const id of [...Object.values(ITEM), ...Object.values(SUPPORT_ITEMS)]) items[id] = item(`Item ${id}`, 3000, ['Damage']);
   // Boots rules need tier-2 boots (built from 1001).
   for (const id of [ITEM.STEELCAPS, ITEM.MERCS, ITEM.SORCS, ITEM.BERSERKERS, ITEM.IONIAN]) {
     items[id] = item(`Boots ${id}`, 1100, ['Boots'], { from: ['1001'] });
@@ -172,4 +172,41 @@ test('newer AbilityHaste tag counts like CooldownReduction', () => {
   const r = recommend(game([], ['Zed']), d);
   const [x, y] = ['a', 'b'].map((id) => r.items.find((i) => i.id === id).score);
   assert.equal(x, y);
+});
+
+test('fighters get bruiser items, not support or pure tank items, vs AD', () => {
+  const d = {
+    version: 't',
+    champions: {
+      Garen: champ('Garen', ['Fighter', 'Tank'], 7, 1),
+      Leona: champ('Leona', ['Tank', 'Support'], 4, 3),
+      Zed: champ('Zed', ['Assassin'], 9, 1),
+      Talon: champ('Talon', ['Assassin'], 9, 1),
+    },
+    items: {
+      [ITEM.DEATHS_DANCE]: item("Death's Dance", 3300, ['Damage', 'Armor', 'AbilityHaste']),
+      3071: item('Black Cleaver', 3000, ['Damage', 'Health', 'AbilityHaste']),
+      [SUPPORT_ITEMS.ZEKES]: item("Zeke's", 2200, ['Health', 'SpellBlock', 'Armor', 'AbilityHaste']),
+      [SUPPORT_ITEMS.LOCKET]: item('Locket', 2200, ['Health', 'SpellBlock', 'Armor', 'Aura', 'Active', 'MagicResist']),
+      3068: item('Sunfire', 2700, ['Health', 'Armor']),
+    },
+  };
+  const g = (championName, position) => ({
+    activePlayer: { riotId: 'Me#T', currentGold: 0 },
+    allPlayers: [
+      { riotId: 'Me#T', rawChampionName: `game_character_displayname_${championName}`, team: 'ORDER', position, items: [] },
+      { riotId: 'E1#T', rawChampionName: 'game_character_displayname_Zed', team: 'CHAOS', items: [] },
+      { riotId: 'E2#T', rawChampionName: 'game_character_displayname_Talon', team: 'CHAOS', items: [] },
+    ],
+    gameData: { mapNumber: 11 },
+  });
+
+  const garen = recommend(g('Garen', 'TOP'), d, { count: 5 }).items.map((i) => i.id);
+  assert.equal(garen[0], ITEM.DEATHS_DANCE);
+  assert.ok(garen.includes('3071'));
+  assert.ok(!garen.includes(SUPPORT_ITEMS.ZEKES) && !garen.includes(SUPPORT_ITEMS.LOCKET), 'no support items');
+  assert.ok(!garen.includes('3068'), 'no pure tank item without damage');
+
+  const leona = recommend(g('Leona', 'UTILITY'), d, { count: 5 }).items.map((i) => i.id);
+  assert.ok(leona.includes(SUPPORT_ITEMS.LOCKET), 'supports still get support items');
 });

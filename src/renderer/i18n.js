@@ -75,6 +75,11 @@
       'draft.addsAD': 'Adds AD damage',
       'draft.frontline': 'Adds frontline',
       'draft.fitsRole': 'Fits role (no meta yet)',
+      'draft.tier': 'Tier {tier} · {wr}% WR {role}',
+      'draft.tierWr': '{wr}% WR {role}',
+      'draft.vsAD': 'Durable vs AD-heavy enemies',
+      'draft.vsAP': 'Durable vs AP-heavy enemies',
+      'meta.opgg': 'Builds and tiers: OP.GG {patch}',
 
       'role.TOP': 'Top',
       'role.JUNGLE': 'Jungle',
@@ -182,6 +187,11 @@
       'draft.addsAD': 'Adiciona dano AD',
       'draft.frontline': 'Adiciona linha de frente',
       'draft.fitsRole': 'Combina com a função (sem meta ainda)',
+      'draft.tier': 'Tier {tier} · {wr}% de vitória {role}',
+      'draft.tierWr': '{wr}% de vitória {role}',
+      'draft.vsAD': 'Resistente contra inimigos com muito AD',
+      'draft.vsAP': 'Resistente contra inimigos com muito AP',
+      'meta.opgg': 'Builds e tiers: OP.GG {patch}',
 
       'role.TOP': 'Topo',
       'role.JUNGLE': 'Selva',

@@ -7,12 +7,14 @@ const { MIN_SIZE, restoreBounds, resizeFrom } = require('./bounds');
 const { createUpdater } = require('./updater');
 const { loadStaticData, itemImageUrl } = require('./ddragon');
 const { getAllGameData } = require('./live');
-const { recommend, isCoreItem, validateRules } = require('./engine');
+const { recommend, isCoreItem, validateRules, championIdFromPlayer } = require('./engine');
 const { RiotClient, RiotAuthError } = require('./meta/riot');
 const { patchOf, selectMeta } = require('./meta/store');
 const { collect } = require('./meta/collector');
 const { LcuClient } = require('./lcu');
-const { suggestChampions } = require('./draft');
+const { suggestChampions, roleProbability, POSITIONS } = require('./draft');
+const { loadTierList } = require('./tierlist');
+const { createOpggCache } = require('./opgg');
 
 // Optional .env (RIOT_API_KEY, RIOT_PLATFORM, META_TARGET_MATCHES, LEAGUE_PATH).
 // Installed app: %APPDATA%\lolcoach\.env. Development: next to package.json.
@@ -46,6 +48,26 @@ let win = null;
 let tray = null;
 let updater = null;
 let rulesCheck = null; // outdated hard-coded rules for the loaded patch
+let tierList = null; // champion tier list per position (OP.GG + Meraki), no Riot key needed
+let tierListLoading = false;
+const TIER_LIST_REFRESH_MS = 6 * 60 * 60 * 1000;
+const MATCHUP_MIN_ROLE_RATE = 0.1; // only fetch matchups for enemies that may play my lane
+let opgg = null; // per-champion OP.GG builds/matchups (created once userData is available)
+
+// Loads/refreshes the tier list in the background; the draft uses whatever is loaded.
+function refreshTierList() {
+  if (tierListLoading || !staticData) return;
+  if (tierList && Date.now() - (tierList.checkedAt || 0) < TIER_LIST_REFRESH_MS) return;
+  tierListLoading = true;
+  loadTierList(path.join(app.getPath('userData'), 'cache'), staticData)
+    .then((result) => {
+      tierList = { ...result, checkedAt: Date.now() };
+    })
+    .catch((err) => console.warn('Tier list error:', err.message))
+    .finally(() => {
+      tierListLoading = false;
+    });
+}
 let staticData = null;
 let pollTimer = null;
 let metaDir = null;
@@ -266,6 +288,10 @@ function startMetaCollection() {
 
 function metaLabel() {
   const { meta, stale } = currentMeta;
+  // Without a Riot key, OP.GG is the data source.
+  if (!process.env.RIOT_API_KEY && staticData) {
+    return { key: 'meta.opgg', params: { patch: patchOf(staticData.version) } };
+  }
   return { ...metaStatus, stalePatch: meta && stale ? meta.patch : null };
 }
 
@@ -287,7 +313,23 @@ async function draftTick() {
     pickable = await lcu.pickableChampionIds();
   }
 
-  const result = suggestChampions({ session, data: staticData, meta: currentMeta.meta, pickableIds: pickable });
+  refreshTierList();
+
+  // Lane matchups: OP.GG data of each enemy pick that may be my lane opponent (fetched lazily, cached).
+  const matchups = {};
+  const me = session?.myTeam?.find((c) => c.cellId === session.localPlayerCellId);
+  const myRole = POSITIONS[String(me?.assignedPosition || '').toLowerCase()];
+  if (myRole && !currentMeta.meta) {
+    const byKey = new Map(Object.values(staticData.champions).map((c) => [Number(c.key), c.id]));
+    for (const enemy of session.theirTeam || []) {
+      const enemyId = byKey.get(enemy.championId);
+      if (!enemyId || roleProbability(null, enemyId, myRole, tierList) < MATCHUP_MIN_ROLE_RATE) continue;
+      const bucket = opgg.get(enemyId, myRole);
+      if (bucket) matchups[enemyId] = bucket;
+    }
+  }
+
+  const result = suggestChampions({ session, data: staticData, meta: currentMeta.meta, tierList, matchups, pickableIds: pickable });
   if (result.error) {
     sendStatus(result.error);
     return true;
@@ -314,6 +356,8 @@ async function tick() {
       rulesCheck = check.count ? { ...check, patch: staticData.version } : null;
       if (rulesCheck) console.warn('Outdated rules for patch', staticData.version, JSON.stringify(check));
       startMetaCollection();
+      refreshTierList();
+      opgg.setData(staticData);
     }
 
     if (!DEMO && (await draftTick())) {
@@ -333,7 +377,21 @@ async function tick() {
       return;
     }
 
-    const result = recommend(game, staticData, { meta: currentMeta.meta });
+    // Riot meta when collected; otherwise the OP.GG build of my champion in my position.
+    let meta = currentMeta.meta;
+    if (!meta && game.gameData?.mapNumber === 11) {
+      const meName = game.activePlayer?.riotId || game.activePlayer?.summonerName;
+      const mePlayer = game.allPlayers.find((p) => (p.riotId || p.summonerName) === meName);
+      const myId = mePlayer && championIdFromPlayer(mePlayer, staticData.champions);
+      // No position (e.g. Practice Tool): use the champion's main role from the tier list.
+      const mainRole = Object.entries(tierList?.stats?.[myId] || {}).sort((a, b) => b[1].roleRate - a[1].roleRate)[0]?.[0];
+      const position = mePlayer?.position || mainRole;
+      if (myId && position) {
+        meta = opgg.metaFor(myId, position);
+        if (meta && !mePlayer.position) mePlayer.position = position; // engine reads the bucket by position
+      }
+    }
+    const result = recommend(game, staticData, { meta });
     if (result.error) {
       sendStatus(result.error);
       return;
@@ -358,6 +416,7 @@ async function tick() {
 app.whenReady().then(() => {
   if (!gotInstanceLock) return;
   metaDir = path.join(app.getPath('userData'), 'meta');
+  opgg = createOpggCache({ cacheDir: path.join(app.getPath('userData'), 'cache') });
   settingsFile = path.join(app.getPath('userData'), 'settings.json');
   const settings = loadSettings();
   lang = settings.lang;
